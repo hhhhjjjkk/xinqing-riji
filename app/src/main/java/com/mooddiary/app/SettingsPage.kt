@@ -102,6 +102,8 @@ fun SettingsPage(
     var pauseCustomOpen by remember { mutableStateOf(false) }
     // 「编辑快捷天数」对话框是否打开
     var quickDaysEditOpen by remember { mutableStateOf(false) }
+    // 「每周固定静默区间」编辑对话框是否打开
+    var weeklyQuietOpen by remember { mutableStateOf(false) }
 
     // 通知权限请求器：提醒开关与权限状态面板都要用，因此提到最外层。
     // 授予后才真正把提醒打开——否则闹钟排了、每小时却静默不发。
@@ -367,17 +369,16 @@ fun SettingsPage(
                     )
                 }
 
-                // —— 固定不提醒的星期几 ——
+                // —— 每周固定静默区间（精确到小时，可跨周） ——
                 // 与「暂停几天」相互独立：一个是连续静音一段时间，
-                // 一个是每周固定的某几天静音（比如周末不想被打扰）。
+                // 一个是每周固定时段静音（例如周一早上到周五下午）。
+                // 注意：旧的「按整天跳过」表达不了跨天连续区间，已整体替换。
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("固定不提醒的日子", fontWeight = FontWeight.Medium)
+                Text("每周固定不提醒时段", fontWeight = FontWeight.Medium)
+                val range = settings.reminderQuietRange
                 Text(
-                    if (settings.reminderSkipDays.isEmpty()) "未选择（每周每天都提醒）"
-                    else "每周这些天不提醒：${
-                        settings.reminderSkipDays.sorted()
-                            .joinToString("、") { DOW_LABELS[it] ?: "" }
-                    }",
+                    if (range == null) "未设置（每周全天都提醒）"
+                    else "${range.describe()} 不提醒",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -386,19 +387,24 @@ fun SettingsPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    (1..7).forEach { dow ->
-                        val selected = dow in settings.reminderSkipDays
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                val next = settings.reminderSkipDays.toMutableSet()
-                                if (selected) next.remove(dow) else next.add(dow)
-                                store.setReminderSkipDays(next)
-                            },
-                            label = { Text(DOW_LABELS[dow] ?: "") },
+                    OutlinedButton(
+                        onClick = { weeklyQuietOpen = true },
+                        modifier = Modifier.pressBounce(pressedScale = 0.94f)
+                    ) { Text(if (range == null) "设置时段…" else "修改时段…") }
+                    if (range != null) {
+                        TextButton(
+                            onClick = { store.setReminderQuietRange(null) },
                             modifier = Modifier.pressBounce(pressedScale = 0.94f)
-                        )
+                        ) { Text("清除") }
                     }
+                }
+                if (range != null && range.crossesWeek) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "注意：结束时间在开始时间之前，表示跨越周末（该区间会覆盖本周大部分时间）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
             }
 
@@ -826,6 +832,17 @@ fun SettingsPage(
         )
     }
 
+    if (weeklyQuietOpen) {
+        WeeklyQuietRangeDialog(
+            initial = settings.reminderQuietRange,
+            onDismiss = { weeklyQuietOpen = false },
+            onSave = { range ->
+                weeklyQuietOpen = false
+                store.setReminderQuietRange(range)
+            }
+        )
+    }
+
     if (moodEditorOpen) {
         MoodEditorDialog(onClose = { moodEditorOpen = false })
     }
@@ -1036,9 +1053,6 @@ private fun HourButton(
     }
 }
 
-/** 星期几的中文标签，下标 = java.time.DayOfWeek.value（1=周一 … 7=周日） */
-private val DOW_LABELS = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
-
 /**
  * 编辑快捷暂停天数：勾选要显示为按钮的天数（1-30，最多 5 个）。
  * 用户点快捷按钮直接暂停对应天数，不用每次都开滑杆。
@@ -1150,6 +1164,174 @@ private fun PauseDurationDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
         }
+    )
+}
+
+/**
+ * 编辑「每周固定静默区间」：选起始星期+小时、结束星期+小时。
+ *
+ * 这是一个跨周连续区间，不是「按整天跳过」——后者表达不了
+ * 「周一 05:00 到周五 17:00」这种跨越多天的场景。
+ * 保存前会做合理性提示：起止完全相同等于没设，直接禁用保存。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WeeklyQuietRangeDialog(
+    initial: WeeklyQuietRange?,
+    onDismiss: () -> Unit,
+    onSave: (WeeklyQuietRange) -> Unit
+) {
+    var startDow by remember { mutableStateOf(initial?.startDow ?: 1) }
+    var startHour by remember { mutableStateOf(initial?.startHour ?: 5) }
+    var endDow by remember { mutableStateOf(initial?.endDow ?: 5) }
+    var endHour by remember { mutableStateOf(initial?.endHour ?: 17) }
+    // 二级选择器：null=关闭；否则说明在选哪一项
+    var picking by remember { mutableStateOf<String?>(null) }
+
+    val draft = WeeklyQuietRange(startDow, startHour, endDow, endHour)
+    val samePoint = draft.isEmpty
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("每周固定不提醒时段") },
+        text = {
+            Column {
+                Text(
+                    "设置一段每周重复的静默时间，精确到小时，可跨越周末。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                // 起始
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("从", fontWeight = FontWeight.Medium)
+                    DOWButton(startDow, Modifier.weight(1f)) { picking = "startDow" }
+                    HourButton("", startHour, Modifier.weight(1f)) { picking = "startHour" }
+                }
+                Spacer(Modifier.height(8.dp))
+                // 结束
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("到", fontWeight = FontWeight.Medium)
+                    DOWButton(endDow, Modifier.weight(1f)) { picking = "endDow" }
+                    HourButton("", endHour, Modifier.weight(1f)) { picking = "endHour" }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "即 ${draft.describe()} 之间不提醒",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                when {
+                    samePoint -> {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "起止完全相同，等于没有设置。请调整后再保存。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    draft.crossesWeek -> {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "结束在开始之前，表示跨越周末：这段区间会覆盖本周大部分时间，请确认。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(draft) },
+                enabled = !samePoint
+            ) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+
+    // 星期选择
+    val dowTarget = when (picking) {
+        "startDow" -> true
+        "endDow" -> false
+        else -> null
+    }
+    if (dowTarget != null) {
+        DowPickerDialog(
+            title = if (dowTarget) "起始星期" else "结束星期",
+            initial = if (dowTarget) startDow else endDow,
+            onDismiss = { picking = null },
+            onPick = { d ->
+                picking = null
+                if (dowTarget) startDow = d else endDow = d
+            }
+        )
+    }
+
+    // 小时选择
+    when (picking) {
+        "startHour" -> HourPickerDialog(
+            title = "起始小时",
+            initial = startHour,
+            onDismiss = { picking = null },
+            onPick = { h -> picking = null; startHour = h }
+        )
+        "endHour" -> HourPickerDialog(
+            title = "结束小时",
+            initial = endHour,
+            onDismiss = { picking = null },
+            onPick = { h -> picking = null; endHour = h }
+        )
+    }
+}
+
+/** 星期按钮：显示「周X」并触发选择 */
+@Composable
+private fun DOWButton(dow: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier.pressBounce(pressedScale = 0.94f)
+    ) {
+        Text(WeeklyQuietRange.dowLabel(dow), fontWeight = FontWeight.Bold)
+    }
+}
+
+/** 星期选择对话框 */
+@Composable
+private fun DowPickerDialog(
+    title: String,
+    initial: Int,
+    onDismiss: () -> Unit,
+    onPick: (Int) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                (1..7).forEach { d ->
+                    val selected = d == initial
+                    TextButton(
+                        onClick = { onPick(d) },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.textButtonColors(
+                            containerColor = if (selected) MaterialTheme.colorScheme.primary
+                            else Color.Transparent,
+                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurface
+                        )
+                    ) { Text(WeeklyQuietRange.dowLabel(d)) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
 }
 

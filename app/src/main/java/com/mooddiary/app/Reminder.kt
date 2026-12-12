@@ -470,12 +470,14 @@ object Reminder {
                 .atZone(java.time.ZoneId.systemDefault()).toLocalDate()}），本次不提醒（已续排下一次）"
         }
 
-        // 固定不提醒的星期几：与「暂停几天」相互独立。
-        // 例如只想周末安静，就在设置里勾周六周日。
-        val todayDow = LocalDate.now().dayOfWeek.value   // 1=周一 … 7=周日
-        if (todayDow in settings.reminderSkipDays) {
-            schedule(context)
-            return "今天是每周固定不提醒的日子，本次不提醒（已续排下一次）"
+        // 每周固定静默区间（精确到小时，可跨周）：
+        // 例如「周一 05:00 至周五 17:00 不提醒」。与「暂停几天」相互独立。
+        val nowDow = LocalDate.now().dayOfWeek.value   // 1=周一 … 7=周日
+        settings.reminderQuietRange?.let { range ->
+            if (range.contains(nowDow, hour)) {
+                schedule(context)
+                return "当前处于每周固定静默区间（${range.describe()}），本次不提醒（已续排下一次）"
+            }
         }
 
         if (QuietHours.isQuiet(settings, hour)) {

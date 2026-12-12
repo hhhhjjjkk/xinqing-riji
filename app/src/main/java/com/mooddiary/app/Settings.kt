@@ -98,11 +98,14 @@ data class AppSettings(
      */
     val reminderPausedUntil: Long = 0,
     /**
-     * 固定不提醒的星期几（DayOfWeek.value 1=周一 … 7=周日）。
-     * 空集 = 不启用。与 [reminderPausedUntil] 相互独立：
-     * 一个是「连续一段时间静音」，一个是「每周固定的某几天静音」。
+     * 每周固定的静默区间，精确到小时，可跨周（例如周一 05:00 → 周五 17:00）。
+     * null = 不启用。与 [reminderPausedUntil] 相互独立：
+     * 一个是「连续一段时间静音」，一个是「每周固定时段静音」。
+     *
+     * 注意不是「按整天跳过」——整天跳过表达不了「周一早上到周五下午」这种
+     * 跨越多天的连续区间，所以统一用「周内起止点」建模。
      */
-    val reminderSkipDays: Set<Int> = emptySet(),
+    val reminderQuietRange: WeeklyQuietRange? = null,
     /**
      * 暂停功能里快捷按钮显示的天数（如 1/3/7），用户可自定义。
      * 存成逗号分隔字符串；空则回退默认值。
@@ -121,6 +124,84 @@ object QuietHours {
 
     fun isQuiet(settings: AppSettings, hour: Int = LocalTime.now().hour): Boolean =
         settings.quietHoursEnabled && isQuiet(settings.quietStart, settings.quietEnd, hour)
+}
+
+/**
+ * 每周固定的静默区间：从「周 startDow 的 startHour 点」到「周 endDow 的 endHour 点」，
+ * 连续覆盖中间所有天与小时。例如周一 05:00 → 周五 17:00。
+ *
+ * 语义细节（这几点最容易写错，全部有单测锁定）：
+ * - 起止都包含「起点小时」，不含「终点小时」：周一 05:00 起、周五 17:00 止，
+ *   即周五 17:00 那一小时**恢复提醒**，与既有 QuietHours 的 `until` 语义一致。
+ * - 起点 == 终点（同一天且同小时）= 空区间，永远不静默（避免「以为设了却全天静音」）。
+ * - startDow == endDow 但 endHour < startHour 视为跨周：例如周日 22:00 → 周日 06:00
+ *   其实是「周日 22 点到下周日 6 点」，几乎整周静默——这种设置容易误触，
+ *   由 UI 层给出提示，模型层仍按跨周如实计算。
+ * - 起点 <= 终点（同一周内顺序）走「同周」判定；起点 > 终点走「跨周周末」判定。
+ */
+data class WeeklyQuietRange(
+    /** 起始星期：1=周一 … 7=周日 */
+    val startDow: Int,
+    /** 起始小时 0..23，含 */
+    val startHour: Int,
+    /** 结束星期：1=周一 … 7=周日 */
+    val endDow: Int,
+    /** 结束小时 0..23，不含（该小时恢复提醒） */
+    val endHour: Int
+) {
+    init {
+        require(startDow in 1..7 && endDow in 1..7) { "dow must be 1..7" }
+        require(startHour in 0..23 && endHour in 0..23) { "hour must be 0..23" }
+    }
+
+    /** 绝对周内位置（用于比较先后）：0..167 */
+    private val startPos: Int get() = (startDow - 1) * 24 + startHour
+    private val endPos: Int get() = (endDow - 1) * 24 + endHour
+
+    /** 是否为空区间（同一天同一小时） */
+    val isEmpty: Boolean get() = startPos == endPos
+
+    /** 是否跨周（终点在起点之前） */
+    val crossesWeek: Boolean get() = endPos < startPos
+
+    /**
+     * 判断某个「周几 + 几点」是否落在静默区间内。
+     * @param dow 1=周一 … 7=周日
+     * @param hour 0..23
+     */
+    fun contains(dow: Int, hour: Int): Boolean {
+        if (isEmpty) return false
+        val pos = (dow - 1) * 24 + hour
+        return if (crossesWeek) {
+            // 跨周：区间是 [startPos, 167] ∪ [0, endPos)
+            pos >= startPos || pos < endPos
+        } else {
+            pos in startPos until endPos
+        }
+    }
+
+    /** 面向用户的一句话描述，例如「周一 05:00 至周五 17:00 不提醒」 */
+    fun describe(): String =
+        "${dowLabel(startDow)} ${hourLabel(startHour)} 至 ${dowLabel(endDow)} ${hourLabel(endHour)}"
+
+    companion object {
+        private val DOW_LABELS = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+        fun dowLabel(dow: Int): String = DOW_LABELS.getOrElse(dow) { "" }
+
+        fun hourLabel(hour: Int): String = String.format(java.util.Locale.CHINA, "%02d:00", hour)
+
+        /** 从偏好字符串解析（`"1,5,5,17"` → 周一05:00→周五17:00）；非法返回 null */
+        fun parse(raw: String?): WeeklyQuietRange? {
+            val parts = raw?.split(',')?.mapNotNull { it.trim().toIntOrNull() } ?: return null
+            if (parts.size != 4) return null
+            return runCatching { WeeklyQuietRange(parts[0], parts[1], parts[2], parts[3]) }.getOrNull()
+        }
+
+        /** 序列化为偏好字符串 */
+        fun encode(range: WeeklyQuietRange): String =
+            "${range.startDow},${range.startHour},${range.endDow},${range.endHour}"
+    }
 }
 
 /**
@@ -161,11 +242,7 @@ class SettingsStore(context: Context) {
         calendarShowEmoji = prefs.getBoolean(KEY_CAL_EMOJI, true),
         reminderEnabled = prefs.getBoolean(KEY_REMINDER, false),
         reminderPausedUntil = prefs.getLong(KEY_REMINDER_PAUSED_UNTIL, 0L),
-        reminderSkipDays = (prefs.getString(KEY_REMINDER_SKIP_DAYS, null) ?: "")
-            .split(',')
-            .mapNotNull { it.trim().toIntOrNull() }
-            .filter { it in 1..7 }
-            .toSet(),
+        reminderQuietRange = WeeklyQuietRange.parse(prefs.getString(KEY_REMINDER_QUIET_RANGE, null)),
         pauseQuickDays = (prefs.getString(KEY_PAUSE_QUICK_DAYS, null) ?: "")
             .split(',')
             .mapNotNull { it.trim().toIntOrNull() }
@@ -220,9 +297,9 @@ class SettingsStore(context: Context) {
         commit { putLong(KEY_REMINDER_PAUSED_UNTIL, 0L) }
     }
 
-    /** 设置固定不提醒的星期几（1=周一 … 7=周日）；传空集表示不启用 */
-    fun setReminderSkipDays(days: Set<Int>) = commit {
-        putString(KEY_REMINDER_SKIP_DAYS, days.filter { it in 1..7 }.sorted().joinToString(","))
+    /** 设置每周固定静默区间（精确到小时，可跨周）；传 null 表示不启用 */
+    fun setReminderQuietRange(range: WeeklyQuietRange?) = commit {
+        putString(KEY_REMINDER_QUIET_RANGE, range?.let { WeeklyQuietRange.encode(it) })
     }
 
     /** 设置暂停快捷天数按钮（1-30，去重排序，最多 5 个） */
@@ -255,8 +332,8 @@ class SettingsStore(context: Context) {
         const val KEY_REMINDER = "reminder_enabled"
         /** 提醒暂停截止时刻（epoch 毫秒，0=未暂停）；onTick 需读取，故公开 */
         const val KEY_REMINDER_PAUSED_UNTIL = "reminder_paused_until"
-        /** 固定不提醒的星期几（逗号分隔的 1..7） */
-        const val KEY_REMINDER_SKIP_DAYS = "reminder_skip_days"
+        /** 每周固定静默区间（"起DOW,起HOUR,止DOW,止HOUR"）；onTick 需读取，故公开 */
+        const val KEY_REMINDER_QUIET_RANGE = "reminder_quiet_range"
         /** 暂停快捷天数按钮（逗号分隔） */
         private const val KEY_PAUSE_QUICK_DAYS = "pause_quick_days"
         private const val KEY_QUIET_ENABLED = "quiet_enabled"
