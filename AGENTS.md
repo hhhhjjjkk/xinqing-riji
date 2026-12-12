@@ -9,7 +9,7 @@
 
 按小时记录心情的 Android 应用：日历热力图 + 24 小时心情记录 + 情绪统计 + 每小时提醒。
 
-- **当前版本**：versionCode 99 / versionName 4.11.1
+- **当前版本**：versionCode 100 / versionName 4.12.0
 - **包名**：`com.mooddiary.app`
 - **技术栈**：Kotlin 1.9.24 · Jetpack Compose（BOM 2024.06.00）· Material 3 ·
   Room 2.6.1 · AlarmManager 精确闹钟 · AGP 8.4.2 · Gradle 8.7
@@ -121,7 +121,7 @@ docs/                    # 各版本 review / verify 记录
 ## 五、验证习惯
 
 - 改数据层逻辑 → 跑 `./gradlew test`（`app/src/test/` 下有 6 个测试文件、共 8 个测试类、
-  43 个用例，覆盖仓库、统计、静默时段、排程、心情编解码/回退/修复、日历填充；实测全绿）
+  55 个用例，覆盖仓库、统计、静默时段、排程、心情编解码/回退/修复、日历填充；实测全绿）
 - 改 UI → 本机**看不到效果**（无模拟器），必须构建出 APK 由用户装到真机验证；
   或至少保证 `assembleDebug` 通过
 - 改完记得清理构建产物对 git 的影响：`git status` 应保持干净
