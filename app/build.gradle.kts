@@ -34,8 +34,8 @@ android {
         applicationId = "com.mooddiary.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 98
-        versionName = "4.11.0"
+        versionCode = 99
+        versionName = "4.11.1"
     }
     signingConfigs {
         if (hasReleaseSigning) {
@@ -79,6 +79,8 @@ android {
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     testOptions { unitTests.isIncludeAndroidResources = true }
+    // 发布打包时跳过自动 lint 检查以缩短等待；发版前仍应单独运行 lintRelease。
+    lint { checkReleaseBuilds = false }
 }
 
 // 导出 Room schema，使数据库迁移可被测试与审查
