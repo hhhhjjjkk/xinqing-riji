@@ -4,17 +4,16 @@ import android.Manifest
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.Slider
@@ -33,6 +32,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -42,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1193,10 +1196,12 @@ private fun HourPickerDialog(
  * 避免边改边写导致历史记录引用的 id 中途失效。
  *
  * 排序交互：长按任意一行可拖动换位（点按仍是编辑、右侧按钮仍是删除）。
- * 实现要点：拖动中通过 graphicsLayer 平移被拖行，越过相邻行中点时
- * 立刻在 draft 里换位；换位后布局槽位随之变化，必须把已累积的
- * 拖动偏移抵消掉相邻行的高度，被拖行才不会在指尖下跳动。
+ * 静止行的让位使用 LazyColumn 的 animateItemPlacement，根据每行真实测量的
+ * 位置与高度平滑移动；被拖行通过 viewport 绝对目标中心跟手。
+ * 不再手工估算行高、累加相邻行偏移或在换位后重置坐标基准，
+ * 避免不同高度、快速跨行和布局动画期间产生瞬移、过冲或逐次漂移。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MoodEditorDialog(
     onClose: () -> Unit
@@ -1208,72 +1213,76 @@ fun MoodEditorDialog(
     val accentColor = MaterialTheme.colorScheme.primary
     val haptic = LocalHapticFeedback.current
 
-    // —— 长按拖动排序状态 ——
-    // 正在拖动的心情 id；null 表示没有拖动
+    val listState = rememberLazyListState()
     var draggingId by remember { mutableStateOf<Int?>(null) }
-    // 被拖行相对其「当前布局槽位」的 Y 偏移
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    // 每行的高度（id → px）。只在 onGloballyPositioned 里写入、
-    // 只在手势回调里读取，不参与组合，因此不会引起额外重组。
-    val rowHeights = remember { HashMap<Int, Float>() }
-    // 每行的「让位动画」偏移量（id → Animatable）。
-    // 换位时静止的行不能瞬间跳到新槽位，而是由这里平滑滑过去：
-    // 换位那一刻给该行一个等于「它即将移动距离」的反向偏移，
-    // 再动画归零，视觉上就是从旧位置滑动到新位置。
-    //
-    // 注意：读取用 remember(id) 惰性建一次，不在组合中写 state map——
-    // 在组合期 getOrPut 写 mutableStateMapOf 会触发
-    // "Writing to state during composition" 的坏味道（重组循环风险）。
-    val rowShifts = remember { mutableStateMapOf<Int, Animatable<Float, AnimationVector1D>>() }
+    // 被拖行的目标中心（LazyColumn viewport 绝对坐标）。
+    // 行换槽位时不重置它；由当前 LazyListItemInfo.offset 计算相对槽位偏移，
+    // 因此 placement animation 期间被拖行仍稳定跟手，不会重算基准而跳动。
+    var dragTargetCenter by remember { mutableFloatStateOf(0f) }
+    // 松手回弹：拖动中的 translation 直接从非零跳回 0 会「闪一下」，
+    // 用 Animatable 把它平滑滑回 0，与静止行的 placement 动画观感一致。
+    // 注意必须记录「哪一行」在回弹：若只用一个 Boolean，松手瞬间所有行
+    // 都会套用同一个 translationY，整列会一起跳。
+    val settleAnim = remember { Animatable(0f) }
+    var settlingId by remember { mutableStateOf<Int?>(null) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
-    // 换位动画：让 id 这一行从「旧位置」滑到「新槽位」。
-    // 换位已完成、布局已把它放到新槽位，所以它此刻视觉上应当还停在
-    // 旧位置 = 新槽位 + (-移动距离)。把 initial 设成这个差值再归零即可。
-    fun slideBy(id: Int, fromOffset: Float) {
-        val a = rowShifts.getOrPut(id) { Animatable(0f) }
-        scope.launch {
-            a.snapTo(fromOffset)
-            a.animateTo(0f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
-        }
-    }
 
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("心情标签") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth()) {
                 Text(
                     "点按编辑，长按拖动可调整顺序（保存后生效）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(6.dp))
-                draft.forEach { m ->
-                    // 必须用 key 包住：换位时若靠「槽位」复用节点，
-                    // pointerInput 的 key 会从 A.id 变成 C.id，手势协程被取消，
-                    // 拖拽在第一次换位的瞬间就断掉。key 让节点跟随心情移动。
-                    key(m.id) {
+                // LazyColumn + 稳定 key 让 Compose 按每行的真实测量高度处理位置动画，
+                // 不再手工估计行高或补偿偏移（手写补偿正是先前动画错位/过冲的根源）。
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
+                ) {
+                    items(items = draft, key = { it.id }) { m ->
                     val isDragging = draggingId == m.id
-                    // 让位动画值：非拖动的行换位后从这里平滑归零。
-                    // 用 remember(id) 惰性创建，避免在组合期写 state map。
-                    val shift = remember(m.id) {
-                        rowShifts.getOrPut(m.id) { Animatable(0f) }
+                    val draggedInfo = if (isDragging) {
+                        listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == m.id }
+                    } else null
+                    // 拖动目标保持为 viewport 绝对坐标；每次 LazyColumn 布局更新后，
+                    // 被拖行的 translation 由「目标中心 - 当前槽位中心」推导。
+                    // 静止行由 animateItemPlacement 处理，二者不叠加。
+                    val draggedTranslationY = when {
+                        isDragging -> draggedInfo?.let { info ->
+                            dragTargetCenter - (info.offset + info.size / 2f)
+                        } ?: 0f
+                        // 只有松手的那一行参与回弹，避免整列一起位移
+                        settlingId == m.id -> settleAnim.value
+                        else -> 0f
                     }
-                    val shiftY = shift.value
+                    // 让位动画只作用于相邻静止项。被拖项本身直接跟手；若也套
+                    // animateItemPlacement，它会同时被布局动画和 translationY 移动，
+                    // 两套位移叠加会造成拖动时抖动/跳位。
+                    val placementModifier = if (isDragging) Modifier else Modifier.animateItemPlacement(
+                        animationSpec = tween(
+                            durationMillis = 220,
+                            easing = FastOutSlowInEasing
+                        )
+                    )
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .onGloballyPositioned { coords ->
-                                // 高度只由内容决定，换位前后不变，随时记录即可
-                                rowHeights[m.id] = coords.size.height.toFloat()
-                            }
-                            // graphicsLayer 必须在 clip 之前：clip 会裁掉其后所有
-                            // 绘制内容，若放在前面，被拖行的平移会被裁在原位圆角内
+                            .then(placementModifier)
                             .graphicsLayer {
-                                // 被拖的行跟手；其余行叠加让位动画，换位时平滑滑动
-                                translationY = if (isDragging) dragOffsetY else shiftY
+                                // 被拖行始终处于「按下位置 + 手指累计移动」；
+                                // 预先按当前 LazyList 槽位计算偏移，避免手写高度补偿。
+                                // 其他行的移动完全交由 animateItemPlacement。
+                                translationY = draggedTranslationY
                                 if (isDragging) {
-                                    // 拾起感：轻微放大 + 压一点透明度
                                     scaleX = 1.02f
                                     scaleY = 1.02f
                                     alpha = 0.92f
@@ -1289,76 +1298,89 @@ fun MoodEditorDialog(
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
                                         draggingId = m.id
-                                        dragOffsetY = 0f
+                                        val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == m.id }
+                                        dragTargetCenter = item?.let { it.offset + it.size / 2f } ?: 0f
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     },
                                     onDrag = { change, amount ->
                                         change.consume()
-                                        var newOffset = dragOffsetY + amount.y
-                                        val myH = rowHeights[m.id] ?: return@detectDragGesturesAfterLongPress
-                                        var idx = draft.indexOfFirst { it.id == m.id }
-                                        if (idx >= 0) {
-                                            // 向下越过下一行中点：与下一行换位
-                                            if (newOffset > 0 && idx < draft.lastIndex) {
-                                                val belowId = draft[idx + 1].id
-                                                val belowH = rowHeights[belowId]
-                                                if (belowH != null && newOffset > (myH + belowH) / 2f) {
-                                                    draft = draft.toMutableList().apply {
-                                                        add(idx, removeAt(idx + 1))
-                                                    }
-                                                    // 让位动画：下一行原本在下方，
-                                                    // 换位后槽位上移了 (myH+belowH)，
-                                                    // 所以给它一个 +正距离 的反向偏移，
-                                                    // 再动画归零 → 视觉上从原位置向上滑入
-                                                    slideBy(belowId, myH + belowH)
-                                                    // 换位后布局槽位下移了 belowH，
-                                                    // 抵消掉才能保持手指下的位置连续
-                                                    newOffset = newOffset - belowH
-                                                    idx += 1
+                                        dragTargetCenter += amount.y
+                                        val index = draft.indexOfFirst { it.id == m.id }
+                                        val infos = listState.layoutInfo.visibleItemsInfo
+                                        if (index >= 0) {
+                                            // 目标中心是 viewport 绝对坐标；从当前可见项中找
+                                            // 指针已经越过的最远项。能快速跨多行，且每行边界
+                                            // 使用 LazyList 实测 offset/size，不估算高度。
+                                            val indexById = draft.withIndex().associate { it.value.id to it.index }
+                                            val crossed = infos.mapNotNull { info ->
+                                                val itemIndex = indexById[info.key] ?: return@mapNotNull null
+                                                if (itemIndex == index) return@mapNotNull null
+                                                val midpoint = info.offset + info.size / 2f
+                                                val passed = if (amount.y > 0f) {
+                                                    itemIndex > index && dragTargetCenter > midpoint
+                                                } else {
+                                                    amount.y < 0f && itemIndex < index && dragTargetCenter < midpoint
+                                                }
+                                                if (passed) itemIndex else null
+                                            }
+                                            val targetIndex = if (crossed.isEmpty()) index else if (amount.y > 0f) {
+                                                crossed.maxOrNull() ?: index
+                                            } else {
+                                                crossed.minOrNull() ?: index
+                                            }
+                                            if (targetIndex != index) {
+                                                draft = draft.toMutableList().apply {
+                                                    add(targetIndex, removeAt(index))
                                                 }
                                             }
-                                            // 向上越过上一行中点：与上一行换位
-                                            // （idx 已在上方换位后重算，不会用过期下标）
-                                            if (newOffset < 0 && idx > 0) {
-                                                val aboveId = draft[idx - 1].id
-                                                val aboveH = rowHeights[aboveId]
-                                                if (aboveH != null && -newOffset > (myH + aboveH) / 2f) {
-                                                    draft = draft.toMutableList().apply {
-                                                        add(idx - 1, removeAt(idx))
-                                                    }
-                                                    // 同理：上一行原本在上方，
-                                                    // 换位后槽位下移，给它负向反向偏移
-                                                    slideBy(aboveId, -(myH + aboveH))
-                                                    newOffset = newOffset + aboveH
-                                                    idx -= 1
-                                                }
-                                            }
-                                            // 边缘限制：拖到头后最多再滑出半行，
-                                            // 避免整行飞出列表范围
-                                            if (idx == 0) newOffset = newOffset.coerceAtLeast(-myH * 0.5f)
-                                            if (idx == draft.lastIndex) newOffset = newOffset.coerceAtMost(myH * 0.5f)
                                         }
-                                        dragOffsetY = newOffset
                                     },
                                     onDragEnd = {
-                                        // 松手时若还残留位移（尚未越过下一行中点，
-                                        // 因此没触发换位），直接归零会让行瞬间弹回；
-                                        // 改为平滑滑回槽位，与让位动画观感一致。
-                                        slideBy(m.id, dragOffsetY)
-                                        draggingId = null
-                                        dragOffsetY = 0f
+                                        // 记录松手瞬间的偏移，交给 Animatable 平滑归零，
+                                        // 避免被拖行从手指位置瞬间跳回槽位。
+                                        // 只标记这一行 id，其他行不参与回弹。
+                                        val info = listState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == m.id }
+                                        val residual = if (info != null) {
+                                            dragTargetCenter - (info.offset + info.size / 2f)
+                                        } else 0f
+                                        settleJob?.cancel()
+                                        settleJob = scope.launch {
+                                            // 必须先把回弹起点对齐到当前手指位置，再切出拖动态：
+                                            // 若先清 draggingId，中间可能有一帧 translationY=0，
+                                            // 被拖行会先闪回槽位再弹一次。
+                                            settleAnim.snapTo(residual)
+                                            draggingId = null
+                                            settlingId = m.id
+                                            settleAnim.animateTo(
+                                                0f,
+                                                tween(220, easing = FastOutSlowInEasing)
+                                            )
+                                            settlingId = null
+                                        }
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     },
                                     onDragCancel = {
-                                        slideBy(m.id, dragOffsetY)
-                                        draggingId = null
-                                        dragOffsetY = 0f
+                                        val info = listState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == m.id }
+                                        val residual = if (info != null) {
+                                            dragTargetCenter - (info.offset + info.size / 2f)
+                                        } else 0f
+                                        settleJob?.cancel()
+                                        settleJob = scope.launch {
+                                            settleAnim.snapTo(residual)
+                                            draggingId = null
+                                            settlingId = m.id
+                                            settleAnim.animateTo(
+                                                0f,
+                                                tween(220, easing = FastOutSlowInEasing)
+                                            )
+                                            settlingId = null
+                                        }
                                     }
                                 )
                             }
                             .clickable {
-                                // 同「添加心情」：切换编辑目标前，把尚未入列表的
-                                // 新心情先落进 draft，避免静默丢失
                                 val cur = editing
                                 if (cur != null && draft.none { it.id == cur.id }) {
                                     draft = draft + cur
@@ -1392,18 +1414,14 @@ fun MoodEditorDialog(
                                 ).show()
                             } else {
                                 draft = draft.filter { it.id != m.id }
-                                // 修复「删除后又被保存回来」：若正在编辑的正是这条，
-                                // 必须同时清掉 editing——否则保存时合并逻辑会把
-                                // editing（还持有被删的心情）重新追加回列表，
-                                // 用户的删除被静默撤销。
                                 if (editing?.id == m.id) editing = null
                             }
                         }) {
                             Icon(Icons.Default.Delete, "删除", tint = MaterialTheme.colorScheme.error)
                         }
                     }
-                    }
                     HorizontalDivider()
+                    }
                 }
 
                 Spacer(Modifier.height(10.dp))
