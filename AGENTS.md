@@ -9,7 +9,7 @@
 
 按小时记录心情的 Android 应用：日历热力图 + 24 小时心情记录 + 情绪统计 + 每小时提醒。
 
-- **当前版本**：versionCode 100 / versionName 4.12.0
+- **当前版本**：versionCode 101 / versionName 4.12.1
 - **包名**：`com.mooddiary.app`
 - **技术栈**：Kotlin 1.9.24 · Jetpack Compose（BOM 2024.06.00）· Material 3 ·
   Room 2.6.1 · AlarmManager 精确闹钟 · AGP 8.4.2 · Gradle 8.7
