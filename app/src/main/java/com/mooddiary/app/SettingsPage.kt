@@ -23,6 +23,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.luminance
@@ -128,7 +130,7 @@ fun SettingsPage(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        // 外观
+        // 外观：常用的主题模式/主题色常显，细节收进「更多外观」
         SettingsSection("外观", cornerDp = settings.cornerLevel.dp()) {
             SettingLabel("主题模式")
             FlowRow(
@@ -171,87 +173,96 @@ fun SettingsPage(
                     )
                 }
             }
+            var moreAppearance by remember { mutableStateOf(false) }
             Spacer(Modifier.height(10.dp))
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                SwitchRow(
-                    title = "跟随壁纸取色",
-                    subtitle = "Android 12+ 用系统壁纸颜色，会覆盖上面的主题色",
-                    checked = settings.useDynamicColor,
-                    onCheckedChange = { store.setUseDynamicColor(it) }
-                )
-            } else {
-                Text(
-                    "跟随壁纸取色需要 Android 12 及以上",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            TextButton(
+                onClick = { moreAppearance = !moreAppearance },
+                modifier = Modifier.pressBounce(pressedScale = 0.94f)
+            ) {
+                Text(if (moreAppearance) "收起更多外观 ▲" else "更多外观 ▼")
             }
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            SwitchRow(
-                title = "沉浸光感",
-                subtitle = "长按按钮时发光，并照亮旁边元素的轮廓",
-                checked = settings.immersiveGlow,
-                onCheckedChange = { store.setImmersiveGlow(it) }
-            )
+            if (moreAppearance) {
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    SwitchRow(
+                        title = "跟随壁纸取色",
+                        subtitle = "Android 12+ 用系统壁纸颜色，会覆盖上面的主题色",
+                        checked = settings.useDynamicColor,
+                        onCheckedChange = { store.setUseDynamicColor(it) }
+                    )
+                } else {
+                    Text(
+                        "跟随壁纸取色需要 Android 12 及以上",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                SwitchRow(
+                    title = "沉浸光感",
+                    subtitle = "长按按钮时发光，并照亮旁边元素的轮廓",
+                    checked = settings.immersiveGlow,
+                    onCheckedChange = { store.setImmersiveGlow(it) }
+                )
 
-            // 光效强度：仅在开启光感时可用
-            if (settings.immersiveGlow) {
-                Spacer(Modifier.height(10.dp))
-                SettingLabel("光效强度")
+                // 光效强度：仅在开启光感时可用
+                if (settings.immersiveGlow) {
+                    Spacer(Modifier.height(10.dp))
+                    SettingLabel("光效强度")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GlowLevel.entries.forEach { lv ->
+                            FilterChip(
+                                selected = settings.glowLevel == lv,
+                                onClick = { store.setGlowLevel(lv) },
+                                label = { Text(lv.label()) },
+                                modifier = Modifier.pressBounce(pressedScale = 0.94f)
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                SettingLabel("卡片圆角")
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    GlowLevel.entries.forEach { lv ->
+                    CornerLevel.entries.forEach { lv ->
                         FilterChip(
-                            selected = settings.glowLevel == lv,
-                            onClick = { store.setGlowLevel(lv) },
+                            selected = settings.cornerLevel == lv,
+                            onClick = { store.setCornerLevel(lv) },
                             label = { Text(lv.label()) },
                             modifier = Modifier.pressBounce(pressedScale = 0.94f)
                         )
                     }
                 }
-            }
 
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            SettingLabel("卡片圆角")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CornerLevel.entries.forEach { lv ->
-                    FilterChip(
-                        selected = settings.cornerLevel == lv,
-                        onClick = { store.setCornerLevel(lv) },
-                        label = { Text(lv.label()) },
-                        modifier = Modifier.pressBounce(pressedScale = 0.94f)
-                    )
+                Spacer(Modifier.height(10.dp))
+                SettingLabel("界面字号")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FontLevel.entries.forEach { lv ->
+                        FilterChip(
+                            selected = settings.fontLevel == lv,
+                            onClick = { store.setFontLevel(lv) },
+                            label = { Text(lv.label()) },
+                            modifier = Modifier.pressBounce(pressedScale = 0.94f)
+                        )
+                    }
                 }
-            }
 
-            Spacer(Modifier.height(10.dp))
-            SettingLabel("界面字号")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FontLevel.entries.forEach { lv ->
-                    FilterChip(
-                        selected = settings.fontLevel == lv,
-                        onClick = { store.setFontLevel(lv) },
-                        label = { Text(lv.label()) },
-                        modifier = Modifier.pressBounce(pressedScale = 0.94f)
-                    )
-                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                SwitchRow(
+                    title = "纯黑背景",
+                    subtitle = "深色模式下使用纯黑，OLED 屏幕更省电",
+                    checked = settings.pureBlack,
+                    onCheckedChange = { store.setPureBlack(it) }
+                )
             }
-
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            SwitchRow(
-                title = "纯黑背景",
-                subtitle = "深色模式下使用纯黑，OLED 屏幕更省电",
-                checked = settings.pureBlack,
-                onCheckedChange = { store.setPureBlack(it) }
-            )
         }
 
         // 提醒：日常设置（开关 / 免打扰 / 暂停 / 通知内容 / 测试）
@@ -474,9 +485,13 @@ fun SettingsPage(
             }
         }
 
-        // 提醒可靠性：权限与排查（提醒不响时看这里）
+        // 提醒可靠性：权限与排查（提醒不响时看这里），默认折叠以简化首屏
         if (settings.reminderEnabled) {
-            SettingsSection("提醒可靠性", cornerDp = settings.cornerLevel.dp()) {
+            CollapsibleSection(
+                title = "提醒可靠性与排查",
+                subtitle = "权限、自启动与整点触发诊断",
+                cornerDp = settings.cornerLevel.dp()
+            ) {
                 // —— 权限状态面板 ——
                 // 这三项是系统里真实存在、应用可以主动请求的权限。
                 // 之前页面只展示文案、从不发起任何请求，用户看到的就是
@@ -693,66 +708,75 @@ fun SettingsPage(
                 checked = settings.calendarShowNote,
                 onCheckedChange = { store.setCalendarShowNote(it) }
             )
-            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            SettingLabel("每周起始日")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = settings.weekStart == WeekStart.SUNDAY,
-                    onClick = { store.setWeekStart(WeekStart.SUNDAY); android.widget.Toast.makeText(context, "已设为周日起始", android.widget.Toast.LENGTH_SHORT).show() },
-                    label = { Text("周日") },
-                modifier = Modifier.pressBounce(pressedScale = 0.94f)
-                )
-                FilterChip(
-                    selected = settings.weekStart == WeekStart.MONDAY,
-                    onClick = { store.setWeekStart(WeekStart.MONDAY); android.widget.Toast.makeText(context, "已设为周一起始", android.widget.Toast.LENGTH_SHORT).show() },
-                    label = { Text("周一") },
-                modifier = Modifier.pressBounce(pressedScale = 0.94f)
-                )
-            }
-
-            // —— 点日历某天时 ——
-            HorizontalDivider(Modifier.padding(vertical = 10.dp))
-            SettingLabel("点日历某天时")
+            var moreCalendar by remember { mutableStateOf(false) }
             Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            TextButton(
+                onClick = { moreCalendar = !moreCalendar },
+                modifier = Modifier.pressBounce(pressedScale = 0.94f)
             ) {
-                FilterChip(
-                    selected = settings.calendarTapAction == CalendarTapAction.OPEN_DAY_BOARD,
-                    onClick = { store.setCalendarTapAction(CalendarTapAction.OPEN_DAY_BOARD) },
-                    label = { Text("展开 24 小时") },
-                    modifier = Modifier.pressBounce(pressedScale = 0.94f)
-                )
-                FilterChip(
-                    selected = settings.calendarTapAction == CalendarTapAction.QUICK_LOG_NOW,
-                    onClick = { store.setCalendarTapAction(CalendarTapAction.QUICK_LOG_NOW) },
-                    label = { Text("直接记录此刻") },
-                    modifier = Modifier.pressBounce(pressedScale = 0.94f)
-                )
+                Text(if (moreCalendar) "收起更多日历设置 ▲" else "更多日历设置 ▼")
             }
-
-            // —— 启动时打开 ——
-            HorizontalDivider(Modifier.padding(vertical = 10.dp))
-            SettingLabel("启动时打开")
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StartTab.entries.forEach { t ->
+            if (moreCalendar) {
+                SettingLabel("每周起始日")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FilterChip(
-                        selected = settings.startTab == t,
-                        onClick = {
-                            store.setStartTab(t)
-                            android.widget.Toast.makeText(context, "启动时打开：${t.label()}", android.widget.Toast.LENGTH_SHORT).show()
-                        },
-                        label = { Text(t.label()) },
+                        selected = settings.weekStart == WeekStart.SUNDAY,
+                        onClick = { store.setWeekStart(WeekStart.SUNDAY); android.widget.Toast.makeText(context, "已设为周日起始", android.widget.Toast.LENGTH_SHORT).show() },
+                        label = { Text("周日") },
                         modifier = Modifier.pressBounce(pressedScale = 0.94f)
                     )
+                    FilterChip(
+                        selected = settings.weekStart == WeekStart.MONDAY,
+                        onClick = { store.setWeekStart(WeekStart.MONDAY); android.widget.Toast.makeText(context, "已设为周一起始", android.widget.Toast.LENGTH_SHORT).show() },
+                        label = { Text("周一") },
+                        modifier = Modifier.pressBounce(pressedScale = 0.94f)
+                    )
+                }
+
+                // —— 点日历某天时 ——
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                SettingLabel("点日历某天时")
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = settings.calendarTapAction == CalendarTapAction.OPEN_DAY_BOARD,
+                        onClick = { store.setCalendarTapAction(CalendarTapAction.OPEN_DAY_BOARD) },
+                        label = { Text("展开 24 小时") },
+                        modifier = Modifier.pressBounce(pressedScale = 0.94f)
+                    )
+                    FilterChip(
+                        selected = settings.calendarTapAction == CalendarTapAction.QUICK_LOG_NOW,
+                        onClick = { store.setCalendarTapAction(CalendarTapAction.QUICK_LOG_NOW) },
+                        label = { Text("直接记录此刻") },
+                        modifier = Modifier.pressBounce(pressedScale = 0.94f)
+                    )
+                }
+
+                // —— 启动时打开 ——
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                SettingLabel("启动时打开")
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StartTab.entries.forEach { t ->
+                        FilterChip(
+                            selected = settings.startTab == t,
+                            onClick = {
+                                store.setStartTab(t)
+                                android.widget.Toast.makeText(context, "启动时打开：${t.label()}", android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            label = { Text(t.label()) },
+                            modifier = Modifier.pressBounce(pressedScale = 0.94f)
+                        )
+                    }
                 }
             }
         }
@@ -960,6 +984,59 @@ private fun SettingsSection(
             )
             Spacer(Modifier.height(12.dp))
             content()
+    }
+}
+
+/**
+ * 可折叠的分区：标题行始终可见，点击展开/收起细节内容。
+ * 用于把低频设置（高级外观、提醒排查、日历细节）从首屏收起，
+ * 功能一个不删，只是默认不占屏幕。
+ */
+@Composable
+private fun CollapsibleSection(
+    title: String,
+    subtitle: String? = null,
+    initiallyExpanded: Boolean = false,
+    cornerDp: Int = 22,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    GlassPanel(
+        modifier = Modifier.padding(bottom = 16.dp),
+        cornerDp = cornerDp
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .pressBounce(pressedScale = 0.98f)
+                .clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = if (expanded) "收起" else "展开",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(12.dp))
+            content()
+        }
     }
 }
 
